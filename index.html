@@ -14,18 +14,36 @@
       overflow: hidden;
     }
 
-    #player {
+    #bg, #player {
       position: fixed;
       inset: 0;
       width: 100%;
       height: 100%;
-      background: #000;
-      cursor: pointer;
+    }
+
+    /* Background video: muted, fills the whole screen behind the main video */
+    #bg {
+      z-index: 0;
       object-fit: cover;
+      background: #000;
+      pointer-events: none;
+      /* Optional: uncomment the next two lines to blur and dim the background
+      filter: blur(25px) brightness(0.6);
+      transform: scale(1.1); */
+    }
+
+    /* Main video: shown whole (not cropped) so the background fills the gaps.
+       Change "contain" to "cover" if you want it to fill the screen again. */
+    #player {
+      z-index: 1;
+      object-fit: contain;
+      background: transparent;
+      cursor: pointer;
     }
 
     #hint, #message {
       position: fixed;
+      z-index: 2;
       left: 50%;
       transform: translateX(-50%);
       padding: 8px 16px;
@@ -42,6 +60,7 @@
 </head>
 <body>
 
+  <video id="bg" muted loop playsinline autoplay></video>
   <video id="player" playsinline autoplay></video>
   <div id="hint">"TOUCH & CLICK"</div>
   <div id="message"></div>
@@ -49,8 +68,8 @@
   <script>
     // ------------------------------------------------------------
     // 1. LIST YOUR VIDEOS HERE
-    //    Neocities can't list a folder for you, so every file
-    //    must be written out. Files sit next to this page, so just the file name.
+    //    Every file must be written out. Files sit next to this
+    //    page, so just the file name.
     // ------------------------------------------------------------
     const VIDEOS = [
       "onkey1.mp4",
@@ -68,14 +87,21 @@
     ];
 
     // ------------------------------------------------------------
+    // 2. YOUR BACKGROUND VIDEO
+    //    One specific video, muted, looping forever behind the
+    //    main videos. Upload it to the repo next to this page.
+    //    (Don't also put it in the VIDEOS list above.)
+    // ------------------------------------------------------------
+    const BG_VIDEO = "tummyBG";
+
+    // ------------------------------------------------------------
 
     const player  = document.getElementById("player");
+    const bg      = document.getElementById("bg");
     const hint    = document.getElementById("hint");
     const message = document.getElementById("message");
 
-    let queue = [];         
-    let lastPlayed = null;   
-    let failures = 0;        
+    let failures = 0;        // consecutive main-video load failures
     let soundUnlocked = false;
 
     // Fisher-Yates shuffle (returns a new array)
@@ -88,18 +114,31 @@
       return a;
     }
 
-  
-    function pickNext() {
-      if (queue.length === 0) {
-        queue = shuffle(VIDEOS);
-        // avoid the last video of the old round being the first of the new one
-        if (VIDEOS.length > 1 && queue[0] === lastPlayed) {
-          queue.push(queue.shift());
+    // Makes a "picker": every video plays once before any repeats, and the
+    // same video never plays twice in a row.
+    function makePicker() {
+      let queue = [];
+      let last = null;
+      return function () {
+        if (queue.length === 0) {
+          queue = shuffle(VIDEOS);
+          if (VIDEOS.length > 1 && queue[0] === last) {
+            queue.push(queue.shift());
+          }
         }
-      }
-      lastPlayed = queue.shift();
-      return lastPlayed;
+        last = queue.shift();
+        return last;
+      };
     }
+
+    const pickFg = makePicker();
+
+    function showMessage(text) {
+      message.textContent = text;
+      message.style.display = "block";
+    }
+
+    // ---------- Main video ----------
 
     function tryPlay() {
       const p = player.play();
@@ -121,18 +160,75 @@
         showMessage("Add some videos to the VIDEOS list in index.html");
         return;
       }
-      player.src = pickNext();
+      player.src = pickFg();
       player.load();
       tryPlay();
     }
 
-    function showMessage(text) {
-      message.textContent = text;
-      message.style.display = "block";
+    // Video finished -> go to another one (this is the infinite loop)
+    player.addEventListener("ended", playNext);
+
+    player.addEventListener("playing", function () {
+      failures = 0;
+      message.style.display = "none";
+    });
+
+    player.addEventListener("error", function () {
+      failures++;
+      if (failures >= VIDEOS.length) {
+        diagnose();
+        return;
+      }
+      playNext();
+    });
+
+    // When every video fails, check each file and say what is wrong
+    let diagnosed = false;
+    function diagnose() {
+      if (diagnosed) return;
+      diagnosed = true;
+      showMessage("Couldn't load any videos. Checking each file...");
+      const report = [];
+      let pending = VIDEOS.length;
+      VIDEOS.forEach(function (url) {
+        fetch(url, { method: "HEAD" }).then(function (r) {
+          if (r.ok) {
+            report.push(url + ": file found, but the browser can't play it (probably H.265/HEVC or damaged - re-encode as H.264 MP4)");
+          } else {
+            report.push(url + ": NOT FOUND (" + r.status + ") - check the name, capitalization and that it sits next to index.html");
+          }
+        }).catch(function () {
+          report.push(url + ": couldn't be checked");
+        }).then(function () {
+          pending--;
+          if (pending === 0) {
+            diagnosed = false;
+            showMessage("Couldn't load any videos.\n" + report.join("\n"));
+          }
+        });
+      });
     }
 
-  
+    // ---------- Background video (always muted, loops forever) ----------
 
+    function startBg() {
+      if (!BG_VIDEO) return;
+      bg.muted = true;
+      bg.loop = true;
+      bg.src = BG_VIDEO;
+      bg.load();
+      const p = bg.play();
+      if (p && typeof p.catch === "function") p.catch(function () {});
+    }
+
+    bg.addEventListener("error", function () {
+      console.warn("Background video failed to load: " + BG_VIDEO);
+    });
+
+    // ---------- Click / key to skip ----------
+
+    // If the sound was blocked, the first click just turns the sound on
+    // and keeps the current video. Every click after that skips.
     function handleActivate() {
       if (!soundUnlocked) {
         soundUnlocked = true;
@@ -157,6 +253,7 @@
     // Start!
     player.muted = false;
     playNext();
+    startBg();
   </script>
 </body>
 </html>
