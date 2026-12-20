@@ -16,29 +16,37 @@
 
     #bg, #player {
       position: fixed;
-      inset: 0;
-      width: 100%;
-      height: 100%;
     }
 
     /* Background video: muted, fills the whole screen behind the main video */
     #bg {
       z-index: 0;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
       object-fit: cover;
       background: #000;
       pointer-events: none;
     }
 
-    /* Main video: shown whole (not cropped) so the background fills the gaps.
-       Change "contain" to "cover" if you want it to fill the screen again. */
+    /* Main video: a box with margins. The margins are 2vw left, 12.5vw right,
+       12.5vh top and 12.5vh bottom, so the width is 100 - 2 - 12.5 = 85.5vw
+       and the height is 100 - 12.5 - 12.5 = 75vh. Change all four numbers
+       together if you want a different size or position. */
     #player {
       z-index: 1;
       top: 12.5vh;
       left: 2vw;
-      right: 12.5vw;
-      bottom: 12.5vh;
+      width: 85.5vw;
+      height: 75vh;
+      object-fit: contain;
       background: transparent;
       cursor: pointer;
+      /* Makes the black parts of the main video see-through so the
+         background video shows through them. Alternatives: "lighten",
+         or "normal" to turn it off. */
+      mix-blend-mode: screen;
     }
 
     #hint, #message {
@@ -56,6 +64,24 @@
 
     #hint { bottom: 24px; display: none; }
     #message { top: 50%; display: none; text-align: center; white-space: pre-line; max-width: 85vw; }
+
+    /* Troubleshooting panel (only shown while DEBUG is true) */
+    #debug {
+      position: fixed;
+      z-index: 3;
+      top: 8px;
+      left: 8px;
+      max-width: 90vw;
+      max-height: 60vh;
+      overflow: hidden;
+      padding: 8px 12px;
+      background: rgba(0, 0, 0, 0.85);
+      color: #fff;
+      font: 13px/1.4 monospace;
+      white-space: pre-line;
+      pointer-events: none;
+      display: none;
+    }
   </style>
 </head>
 <body>
@@ -64,6 +90,7 @@
   <video id="player" playsinline autoplay></video>
   <div id="hint">"TOUCH & CLICK"</div>
   <div id="message"></div>
+  <div id="debug"></div>
 
   <script>
     // ------------------------------------------------------------
@@ -95,11 +122,20 @@
     const BG_VIDEO = "tummyBG.mp4";
 
     // ------------------------------------------------------------
+    // 3. TROUBLESHOOTING
+    //    While true, a panel in the top-left corner lists any video
+    //    that is missing or can't be played, and says why.
+    //    Change to false once everything works.
+    // ------------------------------------------------------------
+    const DEBUG = true;
 
-    const player  = document.getElementById("player");
-    const bg      = document.getElementById("bg");
-    const hint    = document.getElementById("hint");
-    const message = document.getElementById("message");
+    // ------------------------------------------------------------
+
+    const player   = document.getElementById("player");
+    const bg       = document.getElementById("bg");
+    const hint     = document.getElementById("hint");
+    const message  = document.getElementById("message");
+    const debugBox = document.getElementById("debug");
 
     let failures = 0;        // consecutive main-video load failures
     let soundUnlocked = false;
@@ -138,6 +174,83 @@
       message.style.display = "block";
     }
 
+    // ---------- Troubleshooting panel ----------
+
+    const problems = {};     // file name -> what is wrong with it
+    let settled = 0;         // how many files the startup check has finished
+    let checkDone = false;
+
+    function renderDebug() {
+      if (!DEBUG) return;
+      const bad = Object.keys(problems);
+      debugBox.style.display = "block";
+      if (bad.length > 0) {
+        debugBox.textContent = "PROBLEM FILES (" + bad.length + "):\n" +
+          bad.map(function (u) { return u + " - " + problems[u]; }).join("\n");
+      } else if (checkDone) {
+        debugBox.textContent = "Checked " + VIDEOS.length + " videos: all loaded OK";
+      } else {
+        debugBox.textContent = "Checking videos...";
+      }
+    }
+
+    // Find out WHY a file failed: missing, or present but unplayable
+    function classify(url) {
+      return fetch(url, { method: "HEAD" }).then(function (r) {
+        if (r.ok) {
+          return "file exists but the browser can't play it (likely H.265/HEVC or damaged: re-encode as H.264 MP4)";
+        }
+        return "NOT FOUND (" + r.status + ") - no file with exactly this name in the repo";
+      }).catch(function () {
+        return "couldn't be checked";
+      });
+    }
+
+    function noteProblem(url) {
+      if (!url || problems[url]) return;
+      console.warn("Video problem: " + url);
+      if (!DEBUG) return;
+      problems[url] = "checking...";
+      renderDebug();
+      classify(url).then(function (reason) {
+        problems[url] = reason;
+        renderDebug();
+      });
+    }
+
+    // At startup, load just the metadata of every video to test it
+    function checkAllVideos() {
+      if (!DEBUG) return;
+      renderDebug();
+      VIDEOS.forEach(function (url) {
+        const v = document.createElement("video");
+        let finished = false;
+        function finish() {
+          settled++;
+          if (settled >= VIDEOS.length) {
+            checkDone = true;
+            renderDebug();
+          }
+        }
+        v.preload = "metadata";
+        v.muted = true;
+        v.addEventListener("loadedmetadata", function () {
+          if (finished) return;
+          finished = true;
+          v.removeAttribute("src");
+          v.load();
+          finish();
+        });
+        v.addEventListener("error", function () {
+          if (finished) return;
+          finished = true;
+          noteProblem(url);
+          finish();
+        });
+        v.src = url;
+      });
+    }
+
     // ---------- Main video ----------
 
     function tryPlay() {
@@ -174,6 +287,7 @@
     });
 
     player.addEventListener("error", function () {
+      noteProblem(player.getAttribute("src"));
       failures++;
       if (failures >= VIDEOS.length) {
         diagnose();
@@ -191,15 +305,8 @@
       const report = [];
       let pending = VIDEOS.length;
       VIDEOS.forEach(function (url) {
-        fetch(url, { method: "HEAD" }).then(function (r) {
-          if (r.ok) {
-            report.push(url + ": file found, but the browser can't play it (probably H.265/HEVC or damaged - re-encode as H.264 MP4)");
-          } else {
-            report.push(url + ": NOT FOUND (" + r.status + ") - check the name, capitalization and that it sits next to index.html");
-          }
-        }).catch(function () {
-          report.push(url + ": couldn't be checked");
-        }).then(function () {
+        classify(url).then(function (reason) {
+          report.push(url + ": " + reason);
           pending--;
           if (pending === 0) {
             diagnosed = false;
@@ -222,7 +329,7 @@
     }
 
     bg.addEventListener("error", function () {
-      console.warn("Background video failed to load: " + BG_VIDEO);
+      noteProblem(BG_VIDEO);
     });
 
     // ---------- Click / key to skip ----------
@@ -254,6 +361,7 @@
     player.muted = false;
     playNext();
     startBg();
+    checkAllVideos();
   </script>
 </body>
 </html>
