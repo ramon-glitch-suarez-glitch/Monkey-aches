@@ -27,16 +27,16 @@
       object-fit: cover;
       background: #000;
       pointer-events: none;
-      /* Optional: uncomment the next two lines to blur and dim the background
-      filter: blur(25px) brightness(0.6);
-      transform: scale(1.1); */
     }
 
     /* Main video: shown whole (not cropped) so the background fills the gaps.
        Change "contain" to "cover" if you want it to fill the screen again. */
     #player {
       z-index: 1;
-      object-fit: contain;
+      top: 12.5vh
+      left: 2vw;
+      width: 48vw;
+      height: 64vh;
       background: transparent;
       cursor: pointer;
     }
